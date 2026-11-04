@@ -126,6 +126,10 @@ public abstract class KtucpNet {
                 this.getClass().getSimpleName(), stringBuilder));
     }
 
+    public IChannelManager getChannelManager() {
+        return channelManager;
+    }
+
     public void stop() {
         // 停止所有网络
         for (INet net : this.ktucpNetManager.getAllNet()) {

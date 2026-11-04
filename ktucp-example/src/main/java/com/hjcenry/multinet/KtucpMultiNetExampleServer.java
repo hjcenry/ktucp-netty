@@ -32,7 +32,8 @@ import java.net.InetSocketAddress;
  */
 
 /**
- * 多网络使用和切换例子
+ * 多网络使用例子。
+ * 收到包不会自动改下行链路。消息最后一个字节为 1 时，服务端把回包切到自己的 UDP；为 2 时切到自己的 TCP。
  *
  * @author hejincheng
  * @version 1.0
@@ -86,6 +87,9 @@ public class KtucpMultiNetExampleServer extends SimpleKtucpListener<ByteBuf> {
         channelConfig.setNetChangeMaxCount(0);
         // 可使用自己的缓存时间系统
         channelConfig.setTimeService(new SystemTimeServiceImpl());
+        channelConfig.setTrace(true);
+        // 与客户端一致：不根据入站通道自动改下行，只认消息里的 1/2 标记
+        channelConfig.setAutoSwitchByIncoming(false);
         channelConfig.setServerStartUpCallback(new IKtucpServerStartUpCallback() {
             @Override
             public void apply() {
@@ -213,6 +217,11 @@ public class KtucpMultiNetExampleServer extends SimpleKtucpListener<ByteBuf> {
     protected void handleReceive0(ByteBuf cast, Uktucp uktucp) throws Exception {
         short curCount = cast.getShort(cast.readerIndex());
         System.out.println(Thread.currentThread().getName() + "  收到消息 " + curCount);
+        if (cast.readableBytes() > 0) {
+            int mark = cast.getUnsignedByte(cast.writerIndex() - 1);
+            int replyNetId = mark == 1 ? udpNetId : tcpNetId;
+            uktucp.applySwitch(replyNetId);
+        }
 
         ByteBuf byteBuf = ByteBufAllocator.DEFAULT.buffer();
         byteBuf.writeBytes(cast);

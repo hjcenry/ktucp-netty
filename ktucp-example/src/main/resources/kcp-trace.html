@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>KCP 追踪</title>
+    <style>
+        body { font-family: sans-serif; margin: 24px; color: #1c1c1c; background: #f6f4ef; }
+        h1 { font-size: 22px; margin-bottom: 4px; }
+        p { color: #555; max-width: 760px; }
+        .cards { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+        .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; min-width: 140px; }
+        .card b { display: block; font-size: 20px; margin-top: 4px; }
+        table { border-collapse: collapse; background: #fff; width: 100%; }
+        th, td { border: 1px solid #e4e4e4; padding: 8px 10px; text-align: left; font-size: 14px; }
+        th { background: #efeae2; }
+    </style>
+</head>
+<body>
+<h1>KCP 追踪</h1>
+<p>数据来自本进程的 <code>/kcp/stats</code>。重传次数可能被少数未确认段放大；这里只给平均值和最大值，不根据这些数字建议修改 RTO、interval 或窗口。</p>
+<div class="cards" id="cards"></div>
+<table>
+    <thead>
+    <tr><th>conv</th><th>活跃</th><th>当前网络</th><th>对端</th><th>首发</th><th>超时重传</th><th>快速重传</th><th>RTT 平均</th><th>RTT 最大</th></tr>
+    </thead>
+    <tbody id="sessions"></tbody>
+</table>
+<script>
+    var fields = [
+        ["firstSends", "首发"],
+        ["retransTimeout", "超时重传"],
+        ["retransFast", "快速重传"],
+        ["retransEarly", "提前重传"],
+        ["rttSamples", "RTT 样本"],
+        ["rttAvg", "RTT 平均"],
+        ["rttMax", "RTT 最大"],
+        ["appMessagesIn", "收到消息"],
+        ["appMessagesOut", "发出消息"]
+    ];
+
+    function text(value) {
+        return value == null ? "-" : value;
+    }
+
+    function render(data) {
+        var cards = document.getElementById("cards");
+        cards.innerHTML = "";
+        fields.forEach(function (field) {
+            var card = document.createElement("div");
+            card.className = "card";
+            card.innerHTML = field[1] + "<b>" + text(data.global[field[0]]) + "</b>";
+            cards.appendChild(card);
+        });
+        var body = document.getElementById("sessions");
+        body.innerHTML = "";
+        (data.sessions || []).forEach(function (session) {
+            var stats = session.stats || {};
+            var row = document.createElement("tr");
+            [session.conv, session.active, session.currentNetId, session.remote,
+                stats.firstSends, stats.retransTimeout, stats.retransFast, stats.rttAvg, stats.rttMax]
+                .forEach(function (value) {
+                    var cell = document.createElement("td");
+                    cell.textContent = text(value);
+                    row.appendChild(cell);
+                });
+            body.appendChild(row);
+        });
+    }
+
+    function load() {
+        fetch("/kcp/stats").then(function (response) { return response.json(); }).then(render);
+    }
+
+    load();
+    setInterval(load, 1000);
+</script>
+</body>
+</html>

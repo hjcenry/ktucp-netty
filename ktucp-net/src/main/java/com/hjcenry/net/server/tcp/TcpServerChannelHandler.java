@@ -112,7 +112,7 @@ public class TcpServerChannelHandler extends AbstractServerChannelHandler {
         // 检测Manager中的KCP对象是否存在
         Uktucp uktucp = channelManager.getKcp(byteBuf, remoteAddress);
         if (uktucp == null) {
-            return true;
+            return passConnectChecker(channel, readObject, convId, byteBuf);
         }
         Channel curChannel = uktucp.user().getNetChannel(this.net.getNetId());
         if (curChannel != null && curChannel != channel) {
@@ -122,7 +122,7 @@ public class TcpServerChannelHandler extends AbstractServerChannelHandler {
             }
             return false;
         }
-        return true;
+        return passConnectChecker(channel, readObject, convId, byteBuf);
     }
 
     @Override

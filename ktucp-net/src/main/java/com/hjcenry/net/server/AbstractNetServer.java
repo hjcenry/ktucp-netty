@@ -81,8 +81,8 @@ public abstract class AbstractNetServer extends AbstractNet implements INetServe
                 }
             }
         };
-        // 需要等待两个callback都成功执行
-        final CountDownLatch waiter = new CountDownLatch(2);
+        // 每个绑定各有 bind、active 两个回调
+        final CountDownLatch waiter = new CountDownLatch(2 * getBindTimesPerPort());
         this.start(bindPort, waiter, bindCallBack, activeCallBack);
         try {
             // 等待服务成功启动。再继续后面的逻辑，1min超时
@@ -113,22 +113,41 @@ public abstract class AbstractNetServer extends AbstractNet implements INetServe
         // 配置连接参数
         applyConnectionOptions();
 
-        ChannelFuture bindFuture = bootstrap.bind(bindPort).addListener((FutureListener<Void>) future -> {
-            // 绑定成功回调
-            if (bindCallBack != null) {
-                bindCallBack.apply(future, this.netId);
-            }
-            // 计数
-            waiter.countDown();
-        });
-        bindFuture.syncUninterruptibly().addListener((FutureListener<Void>) future -> {
-            // 启动成功回调
-            if (activeCallBack != null) {
-                activeCallBack.apply(future, this.netId);
-            }
-            // 计数
-            waiter.countDown();
-        });
+        int bindTimes = getBindTimesPerPort();
+        for (int i = 0; i < bindTimes; i++) {
+            ChannelFuture bindFuture = bootstrap.bind(bindPort).addListener((FutureListener<Void>) future -> {
+                // 绑定成功回调
+                if (bindCallBack != null) {
+                    bindCallBack.apply(future, this.netId);
+                }
+                // 计数
+                waiter.countDown();
+            });
+            bindFuture.syncUninterruptibly().addListener((FutureListener<Void>) future -> {
+                // 启动成功回调
+                if (activeCallBack != null) {
+                    activeCallBack.apply(future, this.netId);
+                }
+                // 计数
+                waiter.countDown();
+            });
+        }
+    }
+
+    /**
+     * 同一端口绑定次数。大于 1 时底层需要支持端口复用。
+     */
+    protected int getBindTimesPerPort() {
+        return 1;
+    }
+
+    /**
+     * BOSS 线程数。配置为 0 时取 CPU 核数。
+     */
+    protected int getBossThreadNum() {
+        NetChannelConfig netChannelConfig = this.netConfigData.getNetChannelConfig();
+        int bossNum = netChannelConfig.getBossThreadNum();
+        return bossNum == 0 ? SystemOS.CPU_NUM : bossNum;
     }
 
     /**
@@ -137,10 +156,8 @@ public abstract class AbstractNetServer extends AbstractNet implements INetServe
     @Override
     protected void initGroups() {
         super.initGroups();
-        NetChannelConfig netChannelConfig = this.netConfigData.getNetChannelConfig();
         // 创建BOSS线程组
-        int bossNum = netChannelConfig.getBossThreadNum();
-        bossNum = bossNum == 0 ? SystemOS.CPU_NUM : bossNum;
+        int bossNum = getBossThreadNum();
         if (bossNum > 0) {
             bossGroup = nettyGroupChannel.createEventLoopGroup(bossNum);
         }

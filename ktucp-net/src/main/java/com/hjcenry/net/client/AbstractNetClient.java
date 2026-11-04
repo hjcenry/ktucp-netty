@@ -187,19 +187,18 @@ public abstract class AbstractNetClient extends AbstractNet implements INetClien
 
     protected void onConnected(Uktucp uktucp, ChannelFuture future, InetSocketAddress localAddress, InetSocketAddress remoteAddress) {
         Channel channel = future.channel();
-        // 修改网络
-        uktucp.setCurrentNetId(this.netId);
-        // 绑定通道
+        // 后连上的备用通道只登记，不抢走当前下行链路
+        boolean hasCurrent = uktucp.user().getCurrentNetChannel() != null;
         this.bindChannel(uktucp, channel, localAddress, remoteAddress);
+        if (!hasCurrent) {
+            uktucp.changeCurrentNetId(this.netId);
+        }
 
         KtucpListener ktucpListener = this.netConfigData.getListener();
 
         // 消息处理器
         IMessageExecutorPool messageExecutorPool = this.netConfigData.getMessageExecutorPool();
         IMessageExecutor messageExecutor = messageExecutorPool.getMessageExecutor();
-
-        // 切换网络
-        uktucp.changeCurrentNetId(this.netId);
 
         messageExecutor.execute(() -> {
             try {

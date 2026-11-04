@@ -45,6 +45,13 @@ public class ScheduleTask implements ITask, Runnable, TimerTask {
         try {
             final Uktucp uktucp = this.uktucp;
             long now = this.kcpTimeService.now();
+            if (uktucp.isClosing()) {
+                uktucp.tryFinishClosing(now);
+                if (!uktucp.isActive()) {
+                    return;
+                }
+            }
+            uktucp.checkSendBacklog();
             //判断连接是否关闭
             if (uktucp.getTimeoutMillis() != 0 && now - uktucp.getTimeoutMillis() > uktucp.getLastReceiveTime()) {
                 if (!uktucp.isHandledTimeout()) {

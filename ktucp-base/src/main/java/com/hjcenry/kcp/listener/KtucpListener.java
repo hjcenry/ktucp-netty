@@ -14,7 +14,8 @@ public interface KtucpListener {
      * @param netId  连接网络id
      * @param uktucp KCP对象
      */
-    void onConnected(int netId, Uktucp uktucp);
+    default void onConnected(int netId, Uktucp uktucp) {
+    }
 
     /**
      * kcp message
@@ -31,19 +32,25 @@ public interface KtucpListener {
      * @param ex     异常
      * @param uktucp 发生异常的kcp，null表示非kcp错误
      */
-    void handleException(Throwable ex, Uktucp uktucp);
+    default void handleException(Throwable ex, Uktucp uktucp) {
+        if (ex != null) {
+            ex.printStackTrace();
+        }
+    }
 
     /**
      * 关闭
      *
      * @param uktucp KTUCP对象
      */
-    void handleClose(Uktucp uktucp);
+    default void handleClose(Uktucp uktucp) {
+    }
 
     /**
      * 闲置超时
      *
      * @param uktucp kcp对象
      */
-    void handleIdleTimeout(Uktucp uktucp);
+    default void handleIdleTimeout(Uktucp uktucp) {
+    }
 }

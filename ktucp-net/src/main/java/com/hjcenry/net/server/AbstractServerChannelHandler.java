@@ -89,6 +89,7 @@ public abstract class AbstractServerChannelHandler extends AbstractChannelHandle
         int conv = channelManager.getConvIdByByteBuf(byteBuf);
         // 检测是否可创建对象
         if (!checkCreateUktucp(channel, readObject, conv, byteBuf)) {
+            ReferenceCountUtil.release(byteBuf);
             return;
         }
 
@@ -129,29 +130,65 @@ public abstract class AbstractServerChannelHandler extends AbstractChannelHandle
      * @return 是否可创建
      */
     protected boolean checkCreateUktucp(Channel channel, Object readObject, int convId, ByteBuf byteBuf) {
-        return true;
+        return passConnectChecker(channel, readObject, convId, byteBuf);
+    }
+
+    /**
+     * 应用层准入。子类在自己的检查通过后调用。
+     */
+    protected final boolean passConnectChecker(Channel channel, Object readObject, int convId, ByteBuf byteBuf) {
+        KtucpConnectChecker checker = this.channelConfig.getConnectChecker();
+        return checker == null || checker.allow(channel, readObject, convId, byteBuf);
     }
 
     protected void channelReadFromUktucp(Channel channel, Object readObject, Uktucp uktucp, ByteBuf byteBuf) {
-        User user = uktucp.user();
+        if (this.channelConfig.isAutoSwitchByIncoming()) {
+            switchByIncoming(channel, readObject, uktucp);
+            uktucp.read(byteBuf);
+            return;
+        }
+        // 显式切换：入站包不改当前下行。UDP 地址只在 KCP 序号前进后跟随。
+        if (this.net.getNetTypeEnum() == NetTypeEnum.NET_UDP) {
+            uktucp.read(byteBuf, this.net.getNetId(), getRemoteAddress(channel, readObject));
+            return;
+        }
+        bindTcpChannel(uktucp, channel, readObject);
+        uktucp.read(byteBuf);
+    }
 
-        //绑定当前网络
-        uktucp.changeCurrentNetId(this.net.getNetId());
-
-        //每次收到消息重绑定地址
+    /**
+     * 默认行为：当前下行跟着这个包所在的网络走，并刷新该网络的地址。
+     */
+    private void switchByIncoming(Channel channel, Object readObject, Uktucp uktucp) {
+        int netId = this.net.getNetId();
+        uktucp.changeCurrentNetId(netId);
         InetSocketAddress remoteAddress = getRemoteAddress(channel, readObject);
-        user.changeRemoteAddress(this.net.getNetId(), remoteAddress);
         InetSocketAddress localAddress = getLocalAddress(channel, readObject);
-        user.changeLocalAddress(this.net.getNetId(), localAddress);
-
-        UserNetManager userNetManager = user.getUserNetManager();
-        if (!userNetManager.containsNet(this.net.getNetId())) {
-            // 没有网络，绑定一下
+        User user = uktucp.user();
+        user.changeRemoteAddress(netId, remoteAddress);
+        user.changeLocalAddress(netId, localAddress);
+        if (!user.getUserNetManager().containsNet(netId)) {
             this.bindChannel(uktucp, channel, localAddress, remoteAddress);
         }
+    }
 
-        // 读消息
-        uktucp.read(byteBuf);
+    /**
+     * TCP 只更新这条网络自己的通道。通道对象变了就替换，不把当前下行切过来。
+     */
+    private void bindTcpChannel(Uktucp uktucp, Channel channel, Object readObject) {
+        User user = uktucp.user();
+        UserNetManager userNetManager = user.getUserNetManager();
+        int netId = this.net.getNetId();
+        InetSocketAddress remoteAddress = getRemoteAddress(channel, readObject);
+        InetSocketAddress localAddress = getLocalAddress(channel, readObject);
+        Channel bound = user.getNetChannel(netId);
+        if (bound == channel) {
+            return;
+        }
+        if (bound != null) {
+            bound.close();
+        }
+        userNetManager.addNetInfo(this.net, channel, localAddress, remoteAddress);
     }
 
     /**

@@ -155,6 +155,16 @@ public interface IKcp {
     int getConv();
 
     /**
+     * 下一段期望接收的序号
+     */
+    long getRcvNxt();
+
+    /**
+     * 已确认发送序号
+     */
+    long getSndUna();
+
+    /**
      * 设置conv
      *
      * @param conv

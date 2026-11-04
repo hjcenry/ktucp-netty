@@ -44,14 +44,22 @@ New additions and optimizations based on original projects:
 
 **Optimizations and additions**
 
-- Multiple TCP/UDP underlying network services can be configured
-- Supports TCP and UDP channel switching
-- You can customize Netty parameters for underlying networks
-- Supports adding custom handlers for the underlying network
-- Supports custom codec
-- Supports switching the network under the KCP layer
-- Support to force a network to send data
-- Support for custom time services (you can use your own System's cache time System instead of using the System.CurrentTimemillis method)
+- Multiple TCP/UDP networks, custom Netty options, handlers, codecs, and a pluggable clock
+- Incoming packets switch the current reply link by default (`setAutoSwitchByIncoming(true)`)
+- Set that flag to false to switch only through `applySwitch` / `changeCurrentNetId`. UDP peer addresses then move only after KCP advances
+- Pure UDP authentication: `setConnectChecker` rejects an unknown conv before a session exists. The application checks a token on the first business message. No extra TCP channel is required
+- Optional send-queue soft limit (`isWritable` / `write` returns false) and hard limit (close). Default 0 keeps the old unlimited behavior
+- `closeAfterFlush` drains then closes
+- The read queue is released when the session is inactive, and a packet that arrives during processing is rescheduled
+- On Linux epoll, UDP `bossThreadNum > 1` binds that many sockets with `SO_REUSEPORT`. `0` still binds once
+- `setAutoConnectAll(false)` then `connect(NetTypeEnum)` or `connect(netId)`. Custom net ids start at 1; 0 means auto. A later channel does not take the current link
+- `setTrace(true)` then `KcpStats.toJson()`. A sample page is `TraceExampleServer` at http://127.0.0.1:18080/
+
+MTU, interval and window defaults are unchanged.
+
+Pure UDP has no TCP Channel to bind a session to. `conv` is visible in the KCP header, so it is not a secret. Issue the conv, reject anything else in `ConnectChecker`, and verify a token on the first application message. See `com.hjcenry.udpauth`. A stateless cookie handshake stays in the application; put it in a custom handler before KCP if the handshake must not enter KCP.
+
+`KtucpMultiNetExampleClient` turns auto-switch off and tells the peer which network to reply on. `com.hjcenry.trace` is a small debug page over `KcpStats`. It shows counts and RTT average/max, and does not recommend parameter changes.
 
 # Why use multiple networks
 
@@ -76,7 +84,7 @@ https://hjcenry.com/ktucp/doc/
 <dependency>
     <groupId>io.github.hjcenry</groupId>
     <artifactId>ktucp-net</artifactId>
-    <version>1.2</version>
+    <version>1.3</version>
 </dependency>
 ```
 
@@ -218,19 +226,23 @@ UdpNetClient{connect= local:null -> remote:/127.0.0.1:8888, ioGroup.num=0}
 # Use caution
 - **Client implementation** : this framework only implemented the Java version, other versions of the client needs to be implemented according to this communication architecture (UDP channel only, but also compatible with the original KCP)
 - **ConvId uniqueness** : Can not verify udp address or TCP channel, only rely on convId to obtain a unique Uktucp object
-- **Validation of convId** : Determine the source of convId to prevent forgery. Because convId is read from message packets, the framework performs Channel uniqueness judgment on message packets of TCP connections, but UDP does not have a good judgment method at the moment. For example, the server allocates a token to the client, the client sends the token to the client in each packet header, and the server verifies the token in each packet header
+- **Validation of convId** : conv is read from the packet. TCP also checks the Channel. Pure UDP has no Channel, so use `setConnectChecker` to reject an unknown conv, then check a token on the first business message. conv itself is not a secret. See the `udpauth` example
 - **Handle several network connections management** : because the underlying configuration is more open, the default is KCP timeout, that is, disconnect all connections, if there are other configurations, please note the connection release time
 
 # Use methods and examples
-1. [The server end sample](https://github.com/hjcenry/ktucp-netty/blob/master/ketucp-example/src/main/test/KcpRttExampleServer.java)
-2. [The client end sample](https://github.com/hjcenry/ktucp-netty/blob/master/ketucp-example/src/main/test/KcpRttExampleClient.java)
-3. [Multi-network Server example](https://github.com/hjcenry/ktucp-netty/blob/master/ketucp-example/src/main/test/KcpMultiNetExampleServer.java)
-4. [Multi-network client example](https://github.com/hjcenry/ktucp-netty/blob/master/ketucp-example/src/main/test/KcpMultiNetExampleClient.java)
-5. [Best practices](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
-6. [A large number of data](https://github.com/skywind3000/kcp)
-7. [C# compatible server](https://github.com/hjcenry/ktucp-netty/blob/master/kcp-example/src/main/java/test/Kcp4sharpExampleServer.java)
-8. [C# client](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
-9. [Compatible with kcp-go](https://github.com/hjcenry/ktucp-netty/blob/master/kcp-example/src/main/java/test/Kcp4GoExampleClient.java)
+1. [RTT server](ktucp-example/src/main/java/com/hjcenry/rtt/KtucpRttExampleServer.java)
+2. [RTT client](ktucp-example/src/main/java/com/hjcenry/rtt/KtucpRttExampleClient.java)
+3. [Multi-net server](ktucp-example/src/main/java/com/hjcenry/multinet/KtucpMultiNetExampleServer.java)
+4. [Multi-net client](ktucp-example/src/main/java/com/hjcenry/multinet/KtucpMultiNetExampleClient.java)
+5. [Pure UDP auth server](ktucp-example/src/main/java/com/hjcenry/udpauth/UdpAuthExampleServer.java)
+6. [Pure UDP auth client](ktucp-example/src/main/java/com/hjcenry/udpauth/UdpAuthExampleClient.java)
+7. [Trace page server](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleServer.java)
+8. [Trace page client](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleClient.java)
+9. [Trace page](ktucp-example/src/main/resources/kcp-trace.html)
+10. [KCP best practice](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
+11. [C# compatible server](ktucp-example/src/main/java/com/hjcenry/Ktucp4SharpExampleServer.java)
+12. [C# client](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
+13. [kcp-go compatible client](ktucp-example/src/main/java/com/hjcenry/Ktucp4GoExampleClient.java)
 
 # The relevant data
 

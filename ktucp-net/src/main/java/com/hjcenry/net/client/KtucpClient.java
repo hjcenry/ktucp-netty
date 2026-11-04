@@ -18,6 +18,8 @@ import io.netty.util.HashedWheelTimer;
 import org.slf4j.Logger;
 
 import java.net.InetSocketAddress;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,6 +43,14 @@ public class KtucpClient extends KtucpNet {
      * 定时器
      */
     private ScheduleTask scheduleTask;
+    /**
+     * 已经发起过连接的网络
+     */
+    private final Set<Integer> startedNets = new HashSet<>();
+    /**
+     * 启动回调只触发一次
+     */
+    private boolean startCallbackFired;
 
     /**
      * 定时器线程工厂
@@ -130,20 +140,71 @@ public class KtucpClient extends KtucpNet {
      * 开始连接
      */
     public void connect() {
-        // 启动网络服务
+        this.logPrintNet();
+        if (!this.channelConfig.isAutoConnectAll()) {
+            if (logger.isInfoEnabled()) {
+                logger.info("autoConnectAll is false, call connect(netId) to start one channel");
+            }
+            return;
+        }
         for (INet net : this.ktucpNetManager.getAllNet()) {
-            try {
-                INetClient client = (INetClient) net;
-                client.connect(this.uktucp);
-            } catch (KtucpInitException e) {
-                logger.error(String.format("%s Start Failed", net.getClass().getSimpleName()));
+            startNet(net);
+        }
+        fireStartCallback();
+    }
+
+    /**
+     * 按需连接一条已经配置好的网络。适合先连 UDP，需要时再连 TCP。
+     * 不会把当前下行链路切到这条新网络，切换请调用 {@link Uktucp#applySwitch(int)}。
+     */
+    public void connect(int netId) {
+        INet net = this.ktucpNetManager.getNet(netId);
+        if (net == null) {
+            logger.error(String.format("connect failed : netId[%d] not exist", netId));
+            return;
+        }
+        if (startNet(net)) {
+            fireStartCallback();
+        }
+    }
+
+    /**
+     * 按网络类型连接第一条匹配的通道。同一类型配了多条时，用 {@link #connect(int)} 指定 netId。
+     * 自定义 netId 要从 1 开始，0 表示由库自动分配。
+     */
+    public void connect(NetTypeEnum netType) {
+        if (netType == null) {
+            return;
+        }
+        for (INet net : this.ktucpNetManager.getAllNet()) {
+            if (net.getNetTypeEnum() == netType) {
+                connect(net.getNetId());
+                return;
             }
         }
+        logger.error(String.format("connect failed : netType[%s] not exist", netType));
+    }
 
-        // 打印启动网络信息
-        this.logPrintNet();
+    private boolean startNet(INet net) {
+        if (!startedNets.add(net.getNetId())) {
+            return false;
+        }
+        try {
+            INetClient client = (INetClient) net;
+            client.connect(this.uktucp);
+            return true;
+        } catch (KtucpInitException e) {
+            startedNets.remove(net.getNetId());
+            logger.error(String.format("%s Start Failed", net.getClass().getSimpleName()));
+            return false;
+        }
+    }
 
-        // 启动完成回调
+    private void fireStartCallback() {
+        if (startCallbackFired) {
+            return;
+        }
+        startCallbackFired = true;
         IKtucpClientStartUpCallback callback = channelConfig.getClientStartUpCallback();
         if (callback != null) {
             callback.apply(this.uktucp);

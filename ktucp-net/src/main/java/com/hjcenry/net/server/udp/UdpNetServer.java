@@ -19,6 +19,8 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.epoll.EpollChannelOption;
+import io.netty.channel.epoll.EpollDatagramChannel;
 import io.netty.channel.socket.DatagramPacket;
 
 import java.util.Map;
@@ -68,6 +70,9 @@ public class UdpNetServer extends AbstractNetServer {
         Bootstrap bootstrap = (Bootstrap) this.bootstrap;
         // 默认配置ServerSocketChannel
         bootstrap.option(ChannelOption.SO_REUSEADDR, true);
+        if (getBindTimesPerPort() > 1) {
+            bootstrap.option(EpollChannelOption.SO_REUSEPORT, true);
+        }
         // 自定义配置参数
         UdpChannelConfig udpChannelConfig = (UdpChannelConfig) this.netConfigData.getNetChannelConfig();
         for (Map.Entry<ChannelOption, Object> entry : udpChannelConfig.getChannelOptions().entrySet()) {
@@ -98,6 +103,23 @@ public class UdpNetServer extends AbstractNetServer {
         }
 
         cp.addLast(serverChannelHandler);
+    }
+
+    /**
+     * 仅 Linux epoll，且显式把 boss 线程数配成大于 1 时，同一端口绑定多次。
+     * boss 配 0（跟随 CPU）时仍只绑定一次，避免改变原有单 socket 行为。
+     */
+    @Override
+    protected int getBindTimesPerPort() {
+        if (!isReusePortSupported()) {
+            return 1;
+        }
+        int configured = this.netConfigData.getNetChannelConfig().getBossThreadNum();
+        return configured > 1 ? configured : 1;
+    }
+
+    private boolean isReusePortSupported() {
+        return this.nettyGroupChannel.getUdpChannelClass() == EpollDatagramChannel.class;
     }
 
     @Override

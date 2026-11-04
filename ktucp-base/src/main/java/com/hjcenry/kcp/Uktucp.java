@@ -20,6 +20,7 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
 import org.jctools.queues.MpscLinkedQueue;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,9 +46,9 @@ public class Uktucp extends DefaultAttributeMap {
      */
     private final Queue<Object> writeObjectQueue;
     /**
-     * 对消息队列：按Buffer读
+     * 读消息队列。携带 UDP 来源，供地址跟随使用
      */
-    private final Queue<ByteBuf> readBufferQueue;
+    private final Queue<ReadPacket> readBufferQueue;
 
     private final IMessageExecutor messageExecutor;
 
@@ -95,6 +96,30 @@ public class Uktucp extends DefaultAttributeMap {
      * 是否处理过超时
      */
     private boolean handledTimeout;
+    /**
+     * 应用层尚未进入 KCP 发送队列的对象数
+     */
+    private final AtomicInteger pendingWriteCount = new AtomicInteger();
+    /**
+     * 软限制。达到后 {@link #write(Object)} 返回 false。0 表示不限制
+     */
+    private int sendQueueSoft;
+    /**
+     * 硬限制。达到后关闭连接。0 表示不限制
+     */
+    private int sendQueueHard;
+    /**
+     * closeAfterFlush 已发出，等待发送队列排空
+     */
+    private volatile boolean closing;
+    /**
+     * 排空等待的截止时间
+     */
+    private long closeDeadline;
+    /**
+     * 本连接统计。未打开 trace 时为空，flush 和收发热路径不计数
+     */
+    private KcpStats stats;
 
     /**
      * Creates a new instance.
@@ -127,6 +152,12 @@ public class Uktucp extends DefaultAttributeMap {
         }
 
         this.kcp = new Kcp(channelConfig.getConv(), now, output);
+        if (channelConfig.isTrace()) {
+            this.stats = new KcpStats();
+            ((Kcp) this.kcp).setStats(this.stats);
+        }
+        this.sendQueueSoft = Math.max(0, channelConfig.getSendQueueSoft());
+        this.sendQueueHard = Math.max(0, channelConfig.getSendQueueHard());
         this.active = true;
         this.ktucpListener = ktucpListener;
         this.messageExecutor = messageExecutor;
@@ -439,6 +470,18 @@ public class Uktucp extends DefaultAttributeMap {
     }
 
     public void read(ByteBuf byteBuf) {
+        offerRead(ReadPacket.message(byteBuf));
+    }
+
+    /**
+     * 读入一个 UDP 包，并记下它来自哪条网络、哪个地址。
+     * 当前下行链路不会因此改变。
+     */
+    public void read(ByteBuf byteBuf, int udpNetId, InetSocketAddress udpSender) {
+        offerRead(ReadPacket.udp(byteBuf, udpNetId, udpSender));
+    }
+
+    private void offerRead(ReadPacket packet) {
         if (controlReadBufferSize) {
             int readBufferSize = readBufferIncr.getAndUpdate(operand -> {
                 if (operand == 0) {
@@ -448,12 +491,12 @@ public class Uktucp extends DefaultAttributeMap {
             });
             if (readBufferSize == 0) {
                 //TODO 这里做的不对 应该丢弃队列最早的那个消息包  这样子丢弃有一定的概率会卡死 以后优化
-                byteBuf.release();
+                packet.release();
                 LOG.error("conv {} readBuffer is full", kcp.getConv());
                 return;
             }
         }
-        this.readBufferQueue.offer(byteBuf);
+        this.readBufferQueue.offer(packet);
         notifyReadEvent();
     }
 
@@ -465,6 +508,12 @@ public class Uktucp extends DefaultAttributeMap {
      * @return true发送成功  false缓冲区满了
      */
     public boolean write(Object object) {
+        if (!active || closing) {
+            return false;
+        }
+        if (sendQueueSoft > 0 && pendingWriteCount.get() + kcp.waitSnd() >= sendQueueSoft) {
+            return false;
+        }
         if (controlWriteBufferSize) {
             int bufferSize = writeBufferIncr.getAndUpdate(operand -> {
                 if (operand == 0) {
@@ -478,8 +527,46 @@ public class Uktucp extends DefaultAttributeMap {
             }
         }
         writeObjectQueue.offer(object);
+        pendingWriteCount.incrementAndGet();
         notifyWriteEvent();
         return true;
+    }
+
+    /**
+     * 发送队列未达到软限制，且连接仍在收发。
+     */
+    public boolean isWritable() {
+        if (!active || closing) {
+            return false;
+        }
+        if (sendQueueSoft <= 0) {
+            return true;
+        }
+        return pendingWriteCount.get() + kcp.waitSnd() < sendQueueSoft;
+    }
+
+    /**
+     * 先把已经交给 KCP 的数据发出去，再关闭。默认最多等 3 秒。
+     */
+    public void closeAfterFlush() {
+        closeAfterFlush(3000L);
+    }
+
+    /**
+     * 先排空发送队列再关闭。到期仍未排空则直接关闭。
+     */
+    public void closeAfterFlush(long waitMillis) {
+        this.messageExecutor.execute(() -> {
+            if (!active || closing) {
+                return;
+            }
+            closing = true;
+            closeDeadline = kcpTimeService.now() + Math.max(0L, waitMillis);
+            tryFinishClosing(kcpTimeService.now());
+            if (active) {
+                notifyWriteEvent();
+            }
+        });
     }
 
     protected AtomicInteger getReadBufferIncr() {
@@ -493,7 +580,7 @@ public class Uktucp extends DefaultAttributeMap {
         this.messageExecutor.execute(() -> internalClose());
     }
 
-    private void notifyReadEvent() {
+    void notifyReadEvent() {
         if (readProcessing.compareAndSet(false, true)) {
             this.messageExecutor.execute(this.readTask);
         }
@@ -509,7 +596,7 @@ public class Uktucp extends DefaultAttributeMap {
         return tsUpdate;
     }
 
-    protected Queue<ByteBuf> getReadBufferQueue() {
+    protected Queue<ReadPacket> getReadBufferQueue() {
         return readBufferQueue;
     }
 
@@ -562,13 +649,7 @@ public class Uktucp extends DefaultAttributeMap {
             }
             ReferenceCountUtil.release(object);
         }
-        for (; ; ) {
-            ByteBuf byteBuf = readBufferQueue.poll();
-            if (byteBuf == null) {
-                break;
-            }
-            byteBuf.release();
-        }
+        releaseReadQueue();
         if (this.fecEncode != null) {
             this.fecEncode.release();
         }
@@ -683,6 +764,113 @@ public class Uktucp extends DefaultAttributeMap {
 
     public Snmp getSnmp() {
         return ((Kcp) kcp).snmp;
+    }
+
+    public KcpStats getStats() {
+        return stats;
+    }
+
+    public long getRcvNxt() {
+        return kcp.getRcvNxt();
+    }
+
+    public long getSndUna() {
+        return kcp.getSndUna();
+    }
+
+    /**
+     * 显式切换当前下行链路。网络尚未绑定成功时返回 false。
+     * {@link ChannelConfig#isAutoSwitchByIncoming()} 为 false 时，入站包不会改当前链路，需要调用本方法。
+     */
+    public boolean applySwitch(int netId) {
+        User user = user();
+        if (user == null || !user.getUserNetManager().containsNet(netId)) {
+            return false;
+        }
+        changeCurrentNetId(netId);
+        return true;
+    }
+
+    /**
+     * KCP 确认这段数据确实推进后，才把该 UDP 网络的回包地址改成发送方。
+     * 不改变当前下行网络。
+     */
+    public void followUdpAddress(int netId, InetSocketAddress remoteAddress) {
+        if (remoteAddress == null) {
+            return;
+        }
+        User user = user();
+        if (user == null || !user.getUserNetManager().containsNet(netId)) {
+            return;
+        }
+        InetSocketAddress current = user.getNetRemoteAddress(netId);
+        if (remoteAddress.equals(current)) {
+            return;
+        }
+        user.changeRemoteAddress(netId, remoteAddress);
+    }
+
+    public boolean isClosing() {
+        return closing;
+    }
+
+    void onWritePolled() {
+        pendingWriteCount.decrementAndGet();
+    }
+
+    void checkSendBacklog() {
+        if (sendQueueHard > 0 && pendingWriteCount.get() + kcp.waitSnd() >= sendQueueHard) {
+            internalClose();
+        }
+    }
+
+    void tryFinishClosing(long now) {
+        if (!closing || !active) {
+            return;
+        }
+        boolean drained = writeObjectQueue.isEmpty() && kcp.waitSnd() == 0;
+        if (drained || now >= closeDeadline) {
+            internalClose();
+        }
+    }
+
+    public void releaseReadQueue() {
+        for (; ; ) {
+            ReadPacket packet = readBufferQueue.poll();
+            if (packet == null) {
+                break;
+            }
+            packet.release();
+        }
+    }
+
+    /**
+     * 一次读入的字节，以及它是否来自 UDP。
+     */
+    public static final class ReadPacket {
+        public final ByteBuf buf;
+        public final int udpNetId;
+        public final InetSocketAddress udpSender;
+
+        private ReadPacket(ByteBuf buf, int udpNetId, InetSocketAddress udpSender) {
+            this.buf = buf;
+            this.udpNetId = udpNetId;
+            this.udpSender = udpSender;
+        }
+
+        public static ReadPacket message(ByteBuf buf) {
+            return new ReadPacket(buf, -1, null);
+        }
+
+        public static ReadPacket udp(ByteBuf buf, int udpNetId, InetSocketAddress udpSender) {
+            return new ReadPacket(buf, udpNetId, udpSender);
+        }
+
+        public void release() {
+            if (buf != null) {
+                buf.release();
+            }
+        }
     }
 
     @Override

@@ -26,6 +26,10 @@ public class Kcp implements IKcp {
      * 数据统计
      */
     protected volatile Snmp snmp = new Snmp();
+    /**
+     * 可选统计，未设置时不计数
+     */
+    private KcpStats stats;
 
     /**
      * no delay min rto
@@ -633,6 +637,9 @@ public class Kcp implements IKcp {
         }
         int rto = rxSrtt + Math.max(interval, rxRttval << 2);
         rxRto = ibound(rxMinrto, rto, IKCP_RTO_MAX);
+        if (stats != null) {
+            stats.onRtt(rtt);
+        }
     }
 
     private void shrinkBuf() {
@@ -1287,6 +1294,9 @@ public class Kcp implements IKcp {
             Snmp.snmp.addRetransmitSegments(sum);
             this.snmp.addRetransmitSegments(sum);
         }
+        if (stats != null) {
+            stats.onFlush(newSegsCount, lostSegs, fastRetransSegs, earlyRetransSegs);
+        }
         // update ssthresh
         if (!nocwnd) {
             if (change > 0) {
@@ -1480,6 +1490,20 @@ public class Kcp implements IKcp {
     @Override
     public int getConv() {
         return conv;
+    }
+
+    @Override
+    public long getRcvNxt() {
+        return rcvNxt;
+    }
+
+    @Override
+    public long getSndUna() {
+        return sndUna;
+    }
+
+    public void setStats(KcpStats stats) {
+        this.stats = stats;
     }
 
     @Override

@@ -98,6 +98,34 @@ public class ChannelConfig {
      */
     private IKtucpServerStartUpCallback serverStartUpCallback;
     private IKtucpClientStartUpCallback clientStartUpCallback;
+    /**
+     * 应用层发送队列软限制，达到后 write 返回 false。0 表示不限制
+     */
+    private int sendQueueSoft;
+    /**
+     * 应用层发送队列硬限制，达到后关闭连接。0 表示不限制
+     */
+    private int sendQueueHard;
+    /**
+     * 为该连接累计 {@link KcpStats}，并滚入 {@link KcpStats#GLOBAL}。默认关闭
+     */
+    private boolean trace;
+    /**
+     * true 时 {@code KtucpClient.connect()} 拉起全部已配置网络。
+     * false 时需要再调用 {@code connect(netId)} 或 {@code connect(NetTypeEnum)} 按需连接。
+     */
+    private boolean autoConnectAll = true;
+    /**
+     * 收到某个网络上的包时，是否把当前下行切到这个网络。
+     * 默认 true：回包跟着最近一次入站通道走，并更新该通道的对端地址。
+     * false：只有 {@link Uktucp#applySwitch(int)} 或 {@link Uktucp#changeCurrentNetId(int)} 会切换；
+     * UDP 对端地址只在 KCP 序号前进后更新。
+     */
+    private boolean autoSwitchByIncoming = true;
+    /**
+     * 新连接第一个包到达、会话尚未创建时的准入。纯 UDP 没有 TCP Channel 可绑定，鉴权放在这里。
+     */
+    private KtucpConnectChecker connectChecker;
 
     public void nodelay(boolean nodelay, int interval, int resend, boolean nc) {
         this.nodelay = nodelay;
@@ -303,5 +331,53 @@ public class ChannelConfig {
 
     public void setClientStartUpCallback(IKtucpClientStartUpCallback clientStartUpCallback) {
         this.clientStartUpCallback = clientStartUpCallback;
+    }
+
+    public int getSendQueueSoft() {
+        return sendQueueSoft;
+    }
+
+    public void setSendQueueSoft(int sendQueueSoft) {
+        this.sendQueueSoft = sendQueueSoft;
+    }
+
+    public int getSendQueueHard() {
+        return sendQueueHard;
+    }
+
+    public void setSendQueueHard(int sendQueueHard) {
+        this.sendQueueHard = sendQueueHard;
+    }
+
+    public boolean isTrace() {
+        return trace;
+    }
+
+    public void setTrace(boolean trace) {
+        this.trace = trace;
+    }
+
+    public boolean isAutoConnectAll() {
+        return autoConnectAll;
+    }
+
+    public void setAutoConnectAll(boolean autoConnectAll) {
+        this.autoConnectAll = autoConnectAll;
+    }
+
+    public boolean isAutoSwitchByIncoming() {
+        return autoSwitchByIncoming;
+    }
+
+    public void setAutoSwitchByIncoming(boolean autoSwitchByIncoming) {
+        this.autoSwitchByIncoming = autoSwitchByIncoming;
+    }
+
+    public KtucpConnectChecker getConnectChecker() {
+        return connectChecker;
+    }
+
+    public void setConnectChecker(KtucpConnectChecker connectChecker) {
+        this.connectChecker = connectChecker;
     }
 }

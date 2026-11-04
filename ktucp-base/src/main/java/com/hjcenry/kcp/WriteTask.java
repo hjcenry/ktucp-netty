@@ -46,6 +46,7 @@ public class WriteTask implements ITask {
                 if (object == null) {
                     break;
                 }
+                uktucp.onWritePolled();
                 ByteBuf byteBuf = null;
                 try {
                     if (this.messageEncoder == null) {
@@ -74,6 +75,10 @@ public class WriteTask implements ITask {
             // 统计
             Snmp.snmp.addBytesSent(writeBytes);
             uktucp.getSnmp().addBytesSent(writeBytes);
+            if (uktucp.getStats() != null) {
+                uktucp.getStats().onAppOut(writeCount, writeBytes);
+            }
+            uktucp.checkSendBacklog();
 
             if (uktucp.isControlWriteBufferSize()) {
                 uktucp.getWriteBufferIncr().addAndGet(writeCount);

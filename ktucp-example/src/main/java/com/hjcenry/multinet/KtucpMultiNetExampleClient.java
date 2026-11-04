@@ -6,6 +6,7 @@ import com.hjcenry.fec.FecAdapt;
 import com.hjcenry.fec.fec.Snmp;
 import com.hjcenry.kcp.ChannelConfig;
 import com.hjcenry.kcp.IKtucpServerStartUpCallback;
+import com.hjcenry.kcp.KcpStats;
 import com.hjcenry.kcp.Uktucp;
 import com.hjcenry.kcp.listener.SimpleKtucpListener;
 import com.hjcenry.net.callback.StartUpNettyServerCallBack;
@@ -29,7 +30,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 测试延迟的例子
+ * 双通道延迟示例。
+ * <p>
+ * 服务端收到包不会改当前下行链路。客户端用 {@link Uktucp#applySwitch(int)} 指定回包走 UDP 还是 TCP。
+ * 先只连一条时，把 {@code channelConfig.setAutoConnectAll(false)}，再 {@code ktucpClient.connect(netId)}。
  * Created by JinMiao
  * 2019-06-26.
  */
@@ -109,6 +113,9 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
         channelConfig.setNetChangeMaxCount(0);
         // 可使用自己的缓存时间系统
         channelConfig.setTimeService(new SystemTimeServiceImpl());
+        channelConfig.setTrace(true);
+        // 本示例自己决定回包走哪条网络，所以关掉入站自动切换
+        channelConfig.setAutoSwitchByIncoming(false);
         channelConfig.setServerStartUpCallback(new IKtucpServerStartUpCallback() {
             @Override
             public void apply() {
@@ -229,13 +236,17 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
     @Override
     public void onConnected(int netId, Uktucp uktucp) {
         future = scheduleSrv.scheduleWithFixedDelay(() -> {
-            ByteBuf byteBuf = rttMsg(++count);
-            uktucp.write(byteBuf);
+            ByteBuf byteBuf = rttMsg(++count, uktucp);
+            if (!uktucp.isWritable() || !uktucp.write(byteBuf)) {
+                byteBuf.release();
+            }
             if (count >= rtts.length) {
                 // finish
                 future.cancel(true);
-                byteBuf = rttMsg(-1);
-                uktucp.write(byteBuf);
+                byteBuf = rttMsg(-1, uktucp);
+                if (!uktucp.isWritable() || !uktucp.write(byteBuf)) {
+                    byteBuf.release();
+                }
             }
         }, 20, 20, TimeUnit.MILLISECONDS);
     }
@@ -269,12 +280,7 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
             rtts[idx] = (int) (System.currentTimeMillis() - startTime - time);
             System.out.println("rtt : " + curCount + "  " + rtts[idx]);
 
-            // 演示网络切换，可在任意时刻随意切换
-            if (uktucp.user().getCurrentNetId() == tcpNetId) {
-                uktucp.changeCurrentNetId(udpNetId);
-            } else if (uktucp.user().getCurrentNetId() == udpNetId) {
-                uktucp.changeCurrentNetId(tcpNetId);
-            }
+            // 下行切换放在发送侧：rttMsg 末尾字节告诉服务端切到它自己的 UDP 或 TCP
 
             // 强制使用某一个网络
             // uktucp.changeForceUseNet(udpNetId);
@@ -306,6 +312,7 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
         }
         System.out.println("average: " + (sum / rtts.length) + " max:" + max);
         System.out.println(Snmp.snmp.toString());
+        System.out.println(KcpStats.GLOBAL.snapshot());
         System.out.println("lost percent: " + (Snmp.snmp.getRetransmitSegments().doubleValue() / Snmp.snmp.getOutPackets().doubleValue()));
 
 
@@ -322,7 +329,12 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
      * @param count
      * @return
      */
-    public ByteBuf rttMsg(int count) {
+    public ByteBuf rttMsg(int count, Uktucp uktucp) {
+        int currentNetId = uktucp.user().getCurrentNetId();
+        int targetNetId = currentNetId == udpNetId ? tcpNetId : udpNetId;
+        if (!uktucp.applySwitch(targetNetId)) {
+            targetNetId = currentNetId;
+        }
         ByteBuf buf = Unpooled.buffer(10);
         buf.writeShort(count);
         buf.writeInt((int) (System.currentTimeMillis() - startTime));
@@ -333,6 +345,8 @@ public class KtucpMultiNetExampleClient extends SimpleKtucpListener<ByteBuf> {
         int dataLen = data.readableBytes();
         buf.writeShort(dataLen);
         buf.writeBytes(data, data.readerIndex(), dataLen);
+        // 1=请服务端从 UDP 回，2=请服务端从 TCP 回。两边的 netId 各自分配，不能直接把本端 id 写过去
+        buf.writeByte(targetNetId == udpNetId ? 1 : 2);
 
         return buf;
     }
