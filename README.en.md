@@ -13,12 +13,43 @@
 
 Modifications based on the original author's open source project:https://github.com/l42111996/java-Kcp.git
 
+## Install the agent skill
+
+Opening this repository is enough. The same [skill](.agents/skills/ktucp/SKILL.md) is already in the directories each agent scans:
+
+| Path | Read by |
+| --- | --- |
+| `.agents/skills/ktucp/` | Codex, Kimi Code, Cursor, and other agents that use this shared directory |
+| `.cursor/skills/ktucp/` | Cursor |
+| `.claude/skills/ktucp/` | Claude Code |
+| `.qoder/skills/ktucp/` | Qoder |
+| `.kimi-code/skills/ktucp/` | Kimi Code |
+
+To use the library from another project, paste this to the current agent:
+
+```text
+Install the ktucp-netty agent skill. Copy the file as-is. Do not rewrite or summarize it.
+
+Source: https://raw.githubusercontent.com/hjcenry/ktucp-netty/master/.agents/skills/ktucp/SKILL.md
+If the current directory is the ktucp-netty repo, copy .agents/skills/ktucp/SKILL.md instead.
+
+If you know which agent you are, write only that user directory. Otherwise write ~/.agents/skills/ktucp/SKILL.md (on Windows, %USERPROFILE%\.agents\skills\ktucp\SKILL.md).
+- Codex, Cursor, Kimi Code, Gemini CLI, Copilot, OpenCode, Windsurf: ~/.agents/skills/ktucp/SKILL.md
+- Claude Code: ~/.claude/skills/ktucp/SKILL.md
+- Qoder: ~/.qoder/skills/ktucp/SKILL.md
+- Kimi Code also reads: ~/.kimi-code/skills/ktucp/SKILL.md
+
+Create missing directories. Overwrite an existing file. Reply with only the path you wrote.
+```
+
 Original projects:
 
 **Communication architecture**
 
-```
-Application <--> UDP <--> KCP
+```mermaid
+flowchart LR
+  app[Application] <--> udp[UDP]
+  udp <--> kcp[KCP]
 ```
 
 **Function realization**
@@ -34,12 +65,13 @@ Application <--> UDP <--> KCP
 New additions and optimizations based on original projects:
 
 **Communication architecture**
-```
- Application
-     ┌┴┐          
-   UDP TCP  ...(several nets)
-     └┬┘
-     KCP
+
+```mermaid
+flowchart TB
+  app[Application] --> kcp["One KCP"]
+  kcp --> udp[UDP]
+  kcp --> tcp[TCP]
+  kcp --> more["More nets"]
 ```
 
 **Optimizations and additions**
@@ -56,10 +88,6 @@ New additions and optimizations based on original projects:
 - `setTrace(true)` then `KcpStats.toJson()`. A sample page is `TraceExampleServer` at http://127.0.0.1:18080/
 
 MTU, interval and window defaults are unchanged.
-
-Pure UDP has no TCP Channel to bind a session to. `conv` is visible in the KCP header, so it is not a secret. Issue the conv, reject anything else in `ConnectChecker`, and verify a token on the first application message. See `com.hjcenry.udpauth`. A stateless cookie handshake stays in the application; put it in a custom handler before KCP if the handshake must not enter KCP.
-
-`KtucpMultiNetExampleClient` turns auto-switch off and tells the peer which network to reply on. `com.hjcenry.trace` is a small debug page over `KcpStats`. It shows counts and RTT average/max, and does not recommend parameter changes.
 
 # Why use multiple networks
 
@@ -145,14 +173,15 @@ ktucpServer.init(ktucpListener, channelConfig, 8888);
 ```
 
 ## 4. watch log
-```java
-[main] INFO com.hjcenry.log.KtucpLog - KtucpServer Start :
+
+This `init` starts UDP only, so the log lists `UdpNetServer` alone. A configured TCP net adds a `TcpNetServer` line. `bossGroup.num=0` means one thread per CPU.
+
+```
+[main] INFO com.hjcenry.log.KtucpLog - KtucpServer Connect :
 ===========================================================
-TcpNetServer{bindPort=8888, bossGroup.num=1, ioGroup.num=8}
-UdpNetServer{bindPort=8888, bossGroup.num=8, ioGroup.num=0}
+UdpNetServer{bindPort=8888, bossGroup.num=0, ioGroup.num=0}
 ===========================================================
 ```
-
 
 ## Client
 
@@ -210,24 +239,159 @@ KtucpListener ktucpListener = new KtucpListener() {
 // start a UDP port for default
 KtucpClient ktucpClient = new KtucpClient();
 ktucpClient.init(ktucpListener, channelConfig, new InetSocketAddress("127.0.0.1", 8888));
+// init builds the objects; connect dials
+ktucpClient.connect();
 ```
 
 ## 4. watch log
-```java
+
+```
 [main] INFO com.hjcenry.log.KtucpLog - KtucpClient Connect :
 ===========================================================
-TcpNetClient{connect= local:null -> remote:/127.0.0.1:8888, ioGroup.num=8}
 UdpNetClient{connect= local:null -> remote:/127.0.0.1:8888, ioGroup.num=0}
 ===========================================================
 ```
 
 > `The above is a simple example to quickly start the KTUCP service and client. For details about how to use multiple networks, see Examples 3 and 4 below`
 
+# How a packet moves
+
+One `Uktucp` is one KCP state machine. TCP and UDP are transports under it. Business bytes do not choose the wire. The reply path is `currentNetId`, unless `changeForceUseNet` overrides the next send.
+
+The layer picture is structure, so it stays a flowchart. Receive and send are ordered calls among Netty, the session, and the application, so those are sequence diagrams.
+
+```mermaid
+flowchart TB
+  biz["handleReceive / write"] --> codec["Codec, optional"]
+  codec --> kcp["One KCP<br/>conv, windows, RTO, ACK"]
+  kcp --> route["currentNetId or forceUseNetId"]
+  route --> udp["UDP DatagramChannel<br/>one port, peers split by address"]
+  route --> tcp["TCP SocketChannel<br/>one Channel per connection"]
+```
+
+```mermaid
+sequenceDiagram
+  participant IO as Netty IO
+  participant H as ChannelHandler
+  participant U as Uktucp
+  participant R as ReadTask
+  participant L as Listener
+  IO->>H: UDP datagram or TCP bytes
+  Note over H: CRC32, TCP framing, custom handlers. IO only frames
+  alt New conv rejected: other TCP Channel, checker denies, or sn is not 0
+    H-->>IO: Release or drop. No session
+  else New conv accepted and sn is 0
+    H->>U: Create the session. This net is the first reply link
+    U->>L: onConnected
+    H->>U: read, enqueue
+    U->>R: ReadPacket
+    R->>L: kcp.input, decode, handleReceive
+  else Existing session, autoSwitchByIncoming true
+    H->>U: Move the reply link to this net and refresh its addresses
+    H->>U: read
+    U->>R: ReadPacket
+    R->>L: handleReceive
+  else Existing session, auto-switch off, UDP
+    H->>U: read(buf, netId, sender). Reply link stays
+    Note over U: UDP peer address moves only after rcvNxt or sndUna advances
+    U->>R: ReadPacket
+    R->>L: handleReceive
+  else Existing session, auto-switch off, TCP
+    H->>U: Replace the Channel if it changed. Reply link stays
+    H->>U: read
+    U->>R: ReadPacket
+    R->>L: handleReceive
+  end
+```
+
+```mermaid
+sequenceDiagram
+  participant App as Caller
+  participant U as Uktucp
+  participant W as WriteTask
+  participant K as KCP
+  participant Out as KtucpOutput
+  participant Net as Chosen net
+  App->>U: write(object), any thread
+  alt Inactive, closing, or soft limit
+    U-->>App: false. Caller releases the ByteBuf
+  else Accepted
+    U->>W: Write queue
+    W->>W: Decrement the pending count right after poll
+    W->>K: Encode, then kcp.send
+    alt Hard limit
+      W->>U: Close the session
+    else Under the limit
+      K->>Out: Timer or fast flush. Segments, ACK, retransmit
+      alt forceUseNetId is set and that net exists
+        Out->>Net: Forced net
+      else Not set
+        Out->>Net: currentNetId
+      end
+      alt UDP
+        Net->>Net: Datagram to the address stored for this net
+      else TCP
+        Net->>Net: Write the Channel bound to this net
+      end
+    end
+  end
+```
+
+`KtucpServer.init(listener, config, port)` starts UDP only. Add a `TcpChannelConfig` and a `UdpChannelConfig`, then call `init(listener, config)`, for both. Net ids are allocated per process. A custom id starts at 1; 0 means auto. Do not send your local net id to the peer.
+
+Receive path: the Netty IO thread only frames and enqueues. `ReadTask` runs on that session's message executor: `kcp.input`, then the optional decoder, then `handleReceive`. A new conv is accepted only when `ConnectChecker` allows it and the first segment `sn` is 0. TCP also drops the packet when that conv is already bound to a different `Channel`. If the session already exists, `autoSwitchByIncoming=true` (the default) moves the reply link onto the network that just received the packet and refreshes that network's addresses. Set it to false and the reply link stays; a UDP peer address is updated only after `rcvNxt` or `sndUna` advances.
+
+Send path: `write` only enqueues. `WriteTask` encodes and calls `kcp.send`. Flush runs from the timer wheel. `KtucpOutput` writes a UDP datagram to the address stored for the chosen net, or writes the TCP `Channel` of that net. `sendQueueSoft=0` and `sendQueueHard=0` leave the queue unlimited. `closeAfterFlush()` drains for up to 3 seconds, then closes.
+
+The first client channel that finishes connecting becomes the current link. A later `connect(netId)` only registers the backup. With `autoConnectAll=false`, `connect()` itself dials nothing until `connect(NetTypeEnum)` or `connect(netId)`.
+
+# Pure UDP authentication
+
+UDP clients share one `DatagramChannel`, so the library cannot tell them apart by a TCP connection. `conv` sits in the KCP header and is not a secret. `setConnectChecker` runs only while the session does not exist yet. After the session exists, later datagrams with that conv enter KCP directly and the checker is not called again. Put the token in the first business message that reaches `handleReceive`. Check every message in your own `MessageDecoder` if each packet must be authenticated.
+
+`com.hjcenry.udpauth` uses port 18889, conv `1001`, and token `0x5A17C0DE`:
+
+```mermaid
+sequenceDiagram
+  participant Login as Login
+  participant C as Client
+  participant S as Server
+  Login->>C: Issue conv and token, outside this library
+  C->>S: First KCP segment, sn=0, conv in the header
+  alt Unknown conv or sn is not 0
+    S-->>C: Release the buffer, no session
+  else Accepted
+    S->>S: Create Uktucp, onConnected
+    C->>S: First message, int32 token plus payload
+    alt Bad token
+      S->>S: close
+    else Good token
+      S->>S: Mark the session
+      S->>C: Echo the remaining payload
+    end
+    C->>S: Later datagrams join the session by conv
+    Note over S: ConnectChecker is not called again
+  end
+```
+
+A stateless cookie or rate limit that must not enter KCP belongs in a handler added with `UdpChannelConfig.addChannelHandler`. That handler sits in front of `UdpServerChannelHandler`.
+
+# Trace
+
+`setTrace(true)` creates a per-session `KcpStats` and also rolls it into `KcpStats.GLOBAL`. The hot path does not count while this is off. Recorded points are RTT samples inside `updateAck` (count, average, max), flush counters (first send, timeout, fast, early), and application messages in `ReadTask` / `WriteTask`. There is no percentile histogram and no advice to change RTO.
+
+`TraceExampleServer` listens on KCP `18888` and http://127.0.0.1:18080/ . `/kcp/stats` returns `global` plus one object per session (`conv`, `active`, `currentNetId`, `remote`, `stats`). `TraceExampleClient` sends an int every 50ms. The page is `ktucp-example/src/main/resources/kcp-trace.html`.
+
+`KtucpMultiNetExampleClient` turns auto-switch off. The last byte of its message is `1` for "reply on your UDP" or `2` for "reply on your TCP".
+
+On Linux epoll, a UDP server binds the same port once per boss thread only when `bossThreadNum > 1` (`SO_REUSEPORT`). `0` still binds a single socket. Plain UDP with no CRC, FEC, or TCP still speaks stock KCP segments.
+
 # Use caution
 - **Client implementation** : this framework only implemented the Java version, other versions of the client needs to be implemented according to this communication architecture (UDP channel only, but also compatible with the original KCP)
 - **ConvId uniqueness** : Can not verify udp address or TCP channel, only rely on convId to obtain a unique Uktucp object
 - **Validation of convId** : conv is read from the packet. TCP also checks the Channel. Pure UDP has no Channel, so use `setConnectChecker` to reject an unknown conv, then check a token on the first business message. conv itself is not a secret. See the `udpauth` example
 - **Handle several network connections management** : because the underlying configuration is more open, the default is KCP timeout, that is, disconnect all connections, if there are other configurations, please note the connection release time
+- **Agents**: read [`.agents/skills/ktucp/SKILL.md`](.agents/skills/ktucp/SKILL.md) before changing networking code. The Cursor, Claude Code, Qoder, and Kimi Code copies are the same file. The install prompt is at the top of this document
 
 # Use methods and examples
 1. [RTT server](ktucp-example/src/main/java/com/hjcenry/rtt/KtucpRttExampleServer.java)
