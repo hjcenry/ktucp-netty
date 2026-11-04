@@ -13,6 +13,41 @@
 
 Modifications based on the original author's open source project:https://github.com/l42111996/java-Kcp.git
 
+## Where it fits
+
+One logical connection can hold UDP and TCP at the same time. Traffic normally rides KCP. When UDP is blocked, the peer address changes, or another path is better, the same session moves to another channel instead of reconnecting from scratch.
+
+**Games**
+
+- Low-latency combat servers: input, skills, hits, lockstep
+- Large maps and strategy games: positions, marches, heartbeats, and the occasional large state blob
+- Mobile networks: when a carrier drops UDP or a NAT mapping expires, replies move to TCP
+- Wi-Fi and cellular handoff: the same conv stays, and the peer address follows
+- Rooms, matchmaking, and spectating: ordered state, small packets
+
+**Difficult networks**
+
+- High delay and loss, where reliable UDP cuts the tail latency. Cross-border and cross-carrier links are the usual case
+- UDP as the primary path, TCP as the backup, or several attachments on one side
+- Long-lived connections whose public address changes, such as mobile networks and multi-homed hosts
+
+**Outside games**
+
+- Remote control: keyboard, mouse, and commands for a cloud desktop or remote terminal, plus status coming back
+- Machines: teleoperation and acknowledged commands for robots, drones, and industrial devices
+- IoT: commands that must arrive, and telemetry or alarms that must not be dropped
+- Live collaboration: cursors, presence, whiteboard strokes, small room messages
+- Signaling next to a live or voice stream: join, speaker order, room state, comments, and gifts
+- Proxies and tunnels: a reliable layer on a lossy path, with a lower delay than TCP alone
+
+Media frames that can be dropped belong on a lossy protocol. This library carries input, state, and signaling that must arrive in order.
+
+## Tuning and tests
+
+How to choose parameters, and how to read a retransmit count, is in [Tuning](docs/tuning.en.md). Library defaults are interval 100 ms, window 32, MTU 1400. A low-latency deployment can use a smaller interval and a larger window. The tuning note gives one common set.
+
+Latency, multiple networks, pure UDP authentication, and the trace page are runnable examples below.
+
 ## Install the agent skill
 
 Opening this repository is enough. The same [skill](.agents/skills/ktucp/SKILL.md) is already in the directories each agent scans:
@@ -403,10 +438,11 @@ On Linux epoll, a UDP server binds the same port once per boss thread only when 
 7. [Trace page server](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleServer.java)
 8. [Trace page client](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleClient.java)
 9. [Trace page](ktucp-example/src/main/resources/kcp-trace.html)
-10. [KCP best practice](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
-11. [C# compatible server](ktucp-example/src/main/java/com/hjcenry/Ktucp4SharpExampleServer.java)
-12. [C# client](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
-13. [kcp-go compatible client](ktucp-example/src/main/java/com/hjcenry/Ktucp4GoExampleClient.java)
+10. [Tuning](docs/tuning.en.md)
+11. [KCP best practice](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
+12. [C# compatible server](ktucp-example/src/main/java/com/hjcenry/Ktucp4SharpExampleServer.java)
+13. [C# client](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
+14. [kcp-go compatible client](ktucp-example/src/main/java/com/hjcenry/Ktucp4GoExampleClient.java)
 
 # The relevant data
 

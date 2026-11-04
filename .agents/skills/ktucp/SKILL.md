@@ -14,7 +14,7 @@ description: >-
 
 一条逻辑连接只有一个 `Uktucp`、一个 KCP 状态机。TCP 和 UDP 是它下面的传输通道。业务字节不选择网卡；回包走 `currentNetId`，除非这次输出被 `changeForceUseNet` 强制到另一条已绑定的网络。
 
-本 skill 只覆盖 `com.hjcenry` 这个开源库。游戏服里的 fork 是另一套包名和协议，不要把两边的类混在同一次改动里，也不要把登录、cookie、封禁或调参建议抄进本库。
+本 skill 只覆盖 `com.hjcenry`。登录协议、cookie、封禁名单和业务自己的调试页面留在应用里，不要写进引擎。参数说明在 `docs/tuning.md`，不要据此改库默认 MTU、interval、窗口。
 
 改行为前先读对应源码，不要按方法名猜语义。对外说明以 `README.md` 的「实现细节」为准。
 
@@ -90,7 +90,7 @@ token 放在第一条到达 `handleReceive` 的业务消息里。每个业务包
 - 不要在 `autoConnectAll=false` 时调用 `connect(NET_TCP)` 却以为自己只连了 UDP。
 - 不要因为 `bossThreadNum=0` 就期待 `SO_REUSEPORT`。只有 UDP 是 `EpollDatagramChannel` 且 `bossThreadNum` 显式大于 1 才按该次数绑定同一端口。
 - 不要用重传次数除以首发次数判断丢包或调 `minrto`。少数一直未确认的段会把次数放大。`KcpStats` 只有次数、RTT 平均值和最大值。
-- 不要把 HMAC、登录握手、洪水防护、GM 页面或 RTO 建议写进引擎。协议留在应用或示例里。
+- 不要把登录握手、洪水防护或按重传率改 RTO 的规则写进引擎。协议留在应用或示例里。
 - 会话失效时读队列会释放；不要再从外部持有那些 `ByteBuf`。
 
 ## 示例

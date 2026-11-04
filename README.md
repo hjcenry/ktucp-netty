@@ -14,6 +14,41 @@
 
 基于原作者的开源项目的修改：https://github.com/l42111996/java-Kcp.git
 
+## 常用场景
+
+一条逻辑连接下面可以同时挂 UDP 和 TCP。平时走 KCP，延迟低；UDP 被拦、地址变了或要换线路时，同一条会话改走另一条通道，不用把连接拆掉重建。
+
+**游戏**
+
+- 低延迟战斗服：操作、技能、命中、帧同步
+- 大地图和 SLG：位置、行军、心跳，以及偶尔下发的大块状态
+- 手游弱网：运营商拦截 UDP，或 NAT 超时之后，回包改走 TCP
+- Wi-Fi 和蜂窝来回切换：还是原来的 conv，对端地址跟着更新
+- 房间、匹配、观战：人数和状态要按序到达，单包又不能太大
+
+**复杂网络**
+
+- 高延迟、有丢包的链路，用可靠 UDP 把尾延迟压下来。跨境、跨运营商很常见
+- 主线路用 UDP，备用线路用 TCP，或同一端挂多条接入
+- 连接要活很久，中间出口 IP 会变，例如移动网络、多出口机房
+
+**游戏之外**
+
+- 远程操作：云桌面和远程终端的键鼠、指令，以及状态回传
+- 机器和设备：机器人、无人机、工控设备的遥操作，以及必须确认的命令
+- 物联网：命令下发，以及不能丢的遥测和告警
+- 实时协作：光标、在线状态、白板笔迹、房间里的小消息
+- 直播和语音旁边的信令：进房、麦序、房间状态、弹幕和礼物
+- 代理和隧道：在丢包链路上加一层可靠传输，换比纯 TCP 更低的延迟
+
+音视频帧、可以丢的媒体流，用允许丢包的协议。本库传的是必须按序到达的操作、状态和信令。
+
+## 调参与测试
+
+参数怎么选、重传次数怎么看，见 [调参说明](docs/tuning.md)。库默认是 interval 100 毫秒、窗口 32、MTU 1400。低延迟场景可以自己改小 interval、加大窗口，说明里有一组常见取值。
+
+延迟、多网络、纯 UDP 鉴权和追踪页都在下面的例子里，可以直接跑。
+
 ## 给 Agent 安装 skill
 
 打开本仓库时不用再装。同一份 [skill](.agents/skills/ktucp/SKILL.md) 已经放在这些目录，对应的 agent 会自己加载：
@@ -512,10 +547,11 @@ uktucp.write(buf);
 7. [追踪页 server](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleServer.java)
 8. [追踪页 client](ktucp-example/src/main/java/com/hjcenry/trace/TraceExampleClient.java)
 9. [追踪页](ktucp-example/src/main/resources/kcp-trace.html)
-10. [KCP 最佳实践](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
-11. [C# 兼容服务端](ktucp-example/src/main/java/com/hjcenry/Ktucp4SharpExampleServer.java)
-12. [C# 客户端](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
-13. [兼容 kcp-go 的客户端](ktucp-example/src/main/java/com/hjcenry/Ktucp4GoExampleClient.java)
+10. [调参说明](docs/tuning.md)
+11. [KCP 最佳实践](https://github.com/skywind3000/kcp/wiki/KCP-Best-Practice)
+12. [C# 兼容服务端](ktucp-example/src/main/java/com/hjcenry/Ktucp4SharpExampleServer.java)
+13. [C# 客户端](https://github.com/l42111996/csharp-kcp/blob/master/example-Kcp/KcpRttExampleClient.cs)
+14. [兼容 kcp-go 的客户端](ktucp-example/src/main/java/com/hjcenry/Ktucp4GoExampleClient.java)
 
 # 相关资料
 
